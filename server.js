@@ -1,29 +1,27 @@
+
 require('dotenv').config();
-const express = require('express');
-const mongoose = require('mongoose');
+const express   = require('express');
+const cors      = require('cors');
+const connectDB = require('./db');
+const reports   = require('./routes/reports');
+const auth      = require('./routes/auth');
 
 const app = express();
 
-// CORS manually — most reliable way
+connectDB();
+
+app.use(cors());
+app.use(express.json());
+
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', '*');
-  res.setHeader('Access-Control-Allow-Headers', '*');
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
-  }
+  console.log(` ${req.method} ${req.path}`);
   next();
 });
 
-app.use(express.json());
-
-mongoose.connect(process.env.MONGO_URI)
-  .then(() => console.log('✅ MongoDB connected'))
-  .catch(err => console.error('❌ MongoDB error:', err.message));
+app.use('/api/auth',    auth);
+app.use('/api/reports', reports);
 
 app.get('/', (req, res) => res.send('AI Interview Pro backend running'));
-app.use('/api/auth', require('./routes/auth'));
-app.use('/api/reports', require('./routes/reports'));
 
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
+app.listen(PORT, () => console.log(` Server running on port ${PORT}`));

@@ -1,6 +1,13 @@
 const mongoose = require('mongoose');
 
 const ReportSchema = new mongoose.Schema({
+  userId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    required: true,
+    immutable: true,
+  },
+  submissionId: { type: String, immutable: true },
   sessionMode: {
     type: String,
     enum: ['technical', 'behavioral', 'system-design'],
@@ -9,10 +16,12 @@ const ReportSchema = new mongoose.Schema({
   question: {
     type: String,
     required: true,
+    trim: true,
   },
   transcript: {
     type: String,
     required: true,
+    trim: true,
   },
   scores: {
     confidence: { type: Number, min: 0, max: 10 },
@@ -23,7 +32,14 @@ const ReportSchema = new mongoose.Schema({
   feedback:   { type: String },
   strengths:  { type: String },
   weaknesses: { type: String },
+  detailedAnalysis: { type: String },
   createdAt:  { type: Date, default: Date.now },
 });
+
+ReportSchema.index({ userId: 1, createdAt: -1 });
+ReportSchema.index(
+  { userId: 1, submissionId: 1 },
+  { unique: true, partialFilterExpression: { submissionId: { $type: 'string' } } },
+);
 
 module.exports = mongoose.model('Report', ReportSchema);
