@@ -153,4 +153,4 @@ function validInterviewSettings({ topic, difficulty, length }) {
     lengths.includes(length);
 }
 
-module.exports = { interviewOptions, maxInterviewLength, legacyRubrics, rubricVersion, selectQuestions, validInterviewSettings };
+module.exports = { catalog, interviewOptions, maxInterviewLength, legacyRubrics, rubricVersion, selectQuestions, validInterviewSettings };

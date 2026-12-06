@@ -2,15 +2,22 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test"
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
+    "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
-    "mongodb": "^7.1.0",
-    "mongoose": "^9.3.0"
-  }
+    "mongoose": "^9.3.0",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0"
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "name": "ai-interview-pro-api",
+  "version": "1.1.0"
 }

@@ -32,6 +32,7 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci
+      - run: npm audit --omit=dev
       - run: npm test
         env:
           REPORT_TEST_MONGO_URI: mongodb://127.0.0.1:${{ job.services.mongo.ports[27017] }}

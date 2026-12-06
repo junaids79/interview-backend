@@ -53,13 +53,19 @@ function explanationText(value, limit) {
   return value.trim();
 }
 
+function normalizeEvidence(value) {
+  return value.normalize('NFKC').replace(/[‘’]/gu, "'").replace(/[“”]/gu, '"').replace(/\s+/gu, ' ').trim();
+}
+
 function validateFeedback(result, rubric, answer) {
+  if (!result || Object.keys(result.criteria ?? {}).length !== rubric.length) throw new Error('Invalid rubric response.');
+  const normalizedAnswer = normalizeEvidence(answer);
   const criteria = rubric.map(({ key, label }) => {
     const { score, evidence, explanation } = result?.criteria?.[key] ?? {};
     if (!Number.isInteger(score) || score < 0 || score > maxScore ||
         typeof evidence !== 'string' || evidence.length > 180 ||
-        (score > 0 && evidence.trim().length < 3) ||
-        (evidence && (!evidence.trim() || !answer.includes(evidence)))) {
+        (score > 0 && normalizeEvidence(evidence).length < 3) ||
+        (evidence && (!evidence.trim() || !normalizedAnswer.includes(normalizeEvidence(evidence))))) {
       throw new Error('Invalid rubric score or evidence.');
     }
     return { key, label, score, evidence, explanation: explanationText(explanation, 320) };
@@ -76,12 +82,11 @@ function validateFeedback(result, rubric, answer) {
   };
 }
 
-async function requestModel(url, apiKey, body, headers = {}) {
+async function requestModel(url, body, headers) {
   const response = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
       ...headers,
     },
     signal: AbortSignal.timeout(20000),
@@ -96,14 +101,14 @@ async function requestModel(url, apiKey, body, headers = {}) {
 }
 
 async function requestGroq(input, schema, systemPrompt) {
-  const response = await requestModel('https://api.groq.com/openai/v1/chat/completions', process.env.GROQ_API_KEY.trim(), {
+  const response = await requestModel('https://api.groq.com/openai/v1/chat/completions', {
     model: groqModel,
     max_completion_tokens: 2400,
     reasoning_effort: 'low',
     include_reasoning: false,
     messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: input }],
     response_format: { type: 'json_schema', json_schema: { name: 'interview_feedback', strict: true, schema } },
-  });
+  }, { Authorization: `Bearer ${process.env.GROQ_API_KEY.trim()}` });
   const choice = response.choices?.[0];
   if (choice?.finish_reason !== 'stop') throw new Error('Groq did not complete the feedback.');
   return { text: choice.message?.content, model: response.model || groqModel };
@@ -111,13 +116,13 @@ async function requestGroq(input, schema, systemPrompt) {
 
 async function requestClaude(input, schema, systemPrompt, modelOverride) {
   const model = modelOverride || process.env.ANTHROPIC_MODEL?.trim() || claudeModel;
-  const message = await requestModel('https://api.anthropic.com/v1/messages', process.env.ANTHROPIC_API_KEY.trim(), {
+  const message = await requestModel('https://api.anthropic.com/v1/messages', {
     model,
     max_tokens: 1200,
     system: systemPrompt,
     messages: [{ role: 'user', content: input }],
     output_config: { format: { type: 'json_schema', schema } },
-  }, { 'anthropic-version': '2026-10-21' });
+  }, { 'anthropic-version': '2026-10-21', 'x-api-key': process.env.ANTHROPIC_API_KEY.trim() });
   if (message.stop_reason !== 'end_turn') throw new Error('Claude did not complete the feedback.');
   return { text: message.content?.find(item => item.type === 'text')?.text, model: message.model || model };
 }
@@ -125,11 +130,22 @@ async function requestClaude(input, schema, systemPrompt, modelOverride) {
 async function evaluateRubric({ question, answer, rubric, provider, systemPrompt, version, modelOverride }) {
   const input = JSON.stringify({ question, rubric, candidateAnswer: answer });
   const schema = responseSchema(rubric);
-  const result = provider === 'groq'
-    ? await requestGroq(input, schema, systemPrompt)
-    : await requestClaude(input, schema, systemPrompt, modelOverride);
-  const feedback = validateFeedback(JSON.parse(result.text), rubric, answer);
-  return { ...feedback, rubricVersion: version, provider, model: result.model, scoredAt: new Date() };
+  const request = prompt => provider === 'groq'
+    ? requestGroq(input, schema, prompt)
+    : requestClaude(input, schema, prompt, modelOverride);
+
+  for (const prompt of [systemPrompt, `${systemPrompt} The previous result could not be verified. Copy each evidence excerpt directly from the answer as one contiguous quote.`]) {
+    const result = await request(prompt);
+    try {
+      const feedback = validateFeedback(JSON.parse(result.text), rubric, answer);
+      return { ...feedback, rubricVersion: version, provider, model: result.model, scoredAt: new Date() };
+    } catch {
+      // Retry once with more specific evidence instructions. Provider errors are handled separately.
+    }
+  }
+  const error = new Error('The provider could not verify evidence for this answer.');
+  error.code = 'INVALID_FEEDBACK';
+  throw error;
 }
 
 async function evaluateAnswer(question, answer, provider, otherFeedback) {
@@ -142,13 +158,14 @@ async function evaluateAnswer(question, answer, provider, otherFeedback) {
   });
 }
 
-function evaluateVideoAnswer({ question, transcript, mode }, provider) {
-  const rubric = [
+function evaluateVideoAnswer({ question, transcript, mode, catalogQuestion }, provider) {
+  const rubric = catalogQuestion?.rubric ?? [
     { key: 'focus', label: question ? 'Relevance' : 'Focus', guide: question ? 'Answer the supplied question directly.' : 'Establish a clear main point in the answer.' },
     { key: 'substance', label: 'Substance', guide: videoModeGuides[mode] },
     { key: 'structure', label: 'Structure', guide: 'Organize the answer so the key points, supporting details, and conclusion are easy to follow.' },
   ];
-  return evaluateRubric({ question, answer: transcript, rubric, provider, systemPrompt: videoInstructions, version: 'video-answer-v1' });
+  return evaluateRubric({ question, answer: transcript, rubric, provider, systemPrompt: videoInstructions,
+    version: catalogQuestion?.rubricVersion ?? 'video-answer-v1' });
 }
 
 module.exports = { evaluateAnswer, evaluateVideoAnswer, feedbackProvider };

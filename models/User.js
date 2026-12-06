@@ -7,6 +7,7 @@ const UserSchema = new mongoose.Schema({
     type: String,
     required: [true, 'Name is required'],
     trim: true,
+    maxlength: 100,
   },
   email: {
     type: String,
@@ -14,11 +15,13 @@ const UserSchema = new mongoose.Schema({
     unique: true,
     lowercase: true,
     trim: true,
+    maxlength: 254,
   },
   password: {
     type: String,
     required: [true, 'Password is required'],
     minlength: 6,
+    select: false,
   },
   createdAt: { type: Date, default: Date.now },
 });
@@ -29,7 +32,7 @@ UserSchema.pre('save', async function () {
 });
 
 UserSchema.methods.matchPassword = async function (enteredPassword) {
-  return await bcrypt.compare(enteredPassword, this.password);
+  return bcrypt.compare(enteredPassword, this.password);
 };
 
 module.exports = mongoose.model('User', UserSchema);

@@ -1,17 +1,20 @@
 const express = require('express');
-const { randomUUID } = require('node:crypto');
 const { isObjectIdOrHexString } = require('mongoose');
 const InterviewSession = require('../models/InterviewSession');
+const Report = require('../models/Report');
 const protect = require('../middleware/protect');
 const { evaluateAnswer, evaluateVideoAnswer, feedbackProvider } = require('../services/interviewFeedback');
 const { interviewOptions, maxInterviewLength, selectQuestions, validInterviewSettings } = require('../services/interviewCatalog');
 const { getInterviewProgress } = require('../services/interviewProgress');
+const { afterCursor, makePage, pageParams } = require('../services/pagination');
+const { modes, randomQuestion, findQuestion } = require('../services/practiceQuestions');
+const { withFeedbackLimit } = require('../services/requestLimits');
 
 const router = express.Router();
 const answerLength = InterviewSession.schema.path('draft').options.maxlength;
 const newestFirst = { completedAt: -1, _id: -1 };
-const videoModes = new Set(['technical', 'behavioral', 'system-design']);
-const videoFeedbackRequests = new Set();
+const submissionIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 function presentQuestion({ key, topic, prompt, difficulty, answer, feedback, retry }) {
   return {
     key,
@@ -50,35 +53,95 @@ router.get('/progress', async (req, res) => {
   res.json(await getInterviewProgress(req.user._id));
 });
 
+function sendFeedbackError(req, res, error) {
+  req.log?.warn({ type: error.code ?? error.name, providerStatus: error.status }, 'Feedback unavailable');
+  if (error.status === 429) return res.status(503).json({ message: 'The AI provider reached its usage limit. Try again later.' });
+  if (error.code === 'INVALID_FEEDBACK') {
+    return res.status(502).json({ message: 'The AI could not verify its quotes against your answer. Your answer is still available. Try again.' });
+  }
+  return res.status(502).json({ message: 'The AI provider could not finish your feedback. Try again.' });
+}
+
+function validTranscript(transcript) {
+  return typeof transcript === 'string' && transcript.trim() && transcript.length <= answerLength;
+}
+
+router.get('/practice-question', (req, res) => {
+  const { mode, exclude } = req.query;
+  if (!modes.has(mode) || (exclude !== undefined && (typeof exclude !== 'string' || exclude.length > 1000))) {
+    return res.status(400).json({ message: 'Choose a valid practice mode.' });
+  }
+  res.json(randomQuestion(mode, exclude));
+});
+
 router.post('/video-feedback', async (req, res) => {
   const body = req.body ?? {};
   const { question, transcript, mode } = body;
   if (Object.keys(body).length !== 3 || typeof question !== 'string' || question.length > 1000 ||
-      typeof transcript !== 'string' || !transcript.trim() || transcript.length > answerLength || !videoModes.has(mode)) {
+      !validTranscript(transcript) || !modes.has(mode)) {
     return res.status(400).json({ message: 'Send the question, practice mode, and a transcript of up to 8,000 characters.' });
   }
-
   const provider = feedbackProvider();
   if (!provider) return res.status(503).json({ message: 'Answer feedback is unavailable on this server.' });
 
-  const userId = req.user._id.toString();
-  if (videoFeedbackRequests.has(userId)) {
-    return res.status(409).json({ message: 'Answer feedback is already being generated. Try again shortly.' });
-  }
-
-  videoFeedbackRequests.add(userId);
-  try {
-    const feedback = await evaluateVideoAnswer({ question: question.trim(), transcript: transcript.trim(), mode }, provider);
-    res.json({ feedback });
-  } catch (error) {
-    console.warn('Video answer feedback unavailable:', error.status ?? error.name);
-    if (error.status === 429) {
-      return res.status(503).json({ message: 'The AI provider’s usage limit was reached. Try again later.' });
+  return withFeedbackLimit(req, res, async () => {
+    try {
+      const feedback = await evaluateVideoAnswer({ question: question.trim(), transcript: transcript.trim(), mode }, provider);
+      res.json({ feedback });
+    } catch (error) {
+      sendFeedbackError(req, res, error);
     }
-    res.status(502).json({ message: 'Could not review this answer. Please try again.' });
-  } finally {
-    videoFeedbackRequests.delete(userId);
+  });
+});
+
+function sendVoiceReport(res, saved, questionKey, transcript, status = 200) {
+  if (saved.questionKey !== questionKey || saved.transcript !== transcript || !saved.rubricFeedback) {
+    return res.status(409).json({ message: 'This submission ID belongs to a different answer.' });
   }
+  const { _id, sessionMode, question, scores, rubricFeedback, strengths, weaknesses } = saved;
+  return res.status(status).json({ id: _id, report: { sessionMode, question, transcript, scores, rubricFeedback, strengths, weaknesses } });
+}
+
+router.post('/voice-feedback', async (req, res) => {
+  const body = req.body ?? {};
+  const { questionKey, transcript: rawTranscript, submissionId } = body;
+  if (Object.keys(body).length !== 3 || typeof questionKey !== 'string' || questionKey.length > 80 ||
+      !validTranscript(rawTranscript) || typeof submissionId !== 'string' || !submissionIdPattern.test(submissionId)) {
+    return res.status(400).json({ message: 'Send a practice question ID, a submission ID, and a transcript of up to 8,000 characters.' });
+  }
+  const selected = findQuestion(questionKey);
+  if (!selected) return res.status(404).json({ message: 'Practice question not found. Choose another question.' });
+  const transcript = rawTranscript.trim();
+  const filter = { userId: req.user._id, submissionId };
+  const existing = await Report.findOne(filter).lean();
+  if (existing) return sendVoiceReport(res, existing, questionKey, transcript);
+  const provider = feedbackProvider();
+  if (!provider) return res.status(503).json({ message: 'AI feedback is unavailable. Your transcript is still available.' });
+
+  return withFeedbackLimit(req, res, async () => {
+    const saved = await Report.findOne(filter).lean();
+    if (saved) return sendVoiceReport(res, saved, questionKey, transcript);
+    let rubricFeedback;
+    try {
+      rubricFeedback = await evaluateVideoAnswer({ question: selected.prompt, transcript, mode: selected.mode, catalogQuestion: selected }, provider);
+    } catch (error) {
+      return sendFeedbackError(req, res, error);
+    }
+    try {
+      const report = await Report.create({
+        ...filter, questionKey, sessionMode: selected.mode, question: selected.prompt, transcript, rubricFeedback,
+        scores: { overall: Math.round(rubricFeedback.total / rubricFeedback.maximum * 100) / 10 },
+        strengths: rubricFeedback.criteria.filter(criterion => criterion.score >= 3).map(criterion => criterion.explanation),
+        weaknesses: rubricFeedback.criteria.filter(criterion => criterion.score < 3).map(criterion => criterion.explanation),
+      });
+      return sendVoiceReport(res, report, questionKey, transcript, 201);
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      const existing = await Report.findOne(filter).lean();
+      if (!existing) throw error;
+      return sendVoiceReport(res, existing, questionKey, transcript);
+    }
+  });
 });
 
 router.get('/', async (req, res) => {
@@ -91,41 +154,24 @@ router.get('/', async (req, res) => {
 });
 
 router.get('/history', async (req, res) => {
-  const { cursor, limit = '12' } = req.query;
-  if (typeof limit !== 'string' || !/^(?:[1-9]|[1-4]\d|50)$/.test(limit)) {
-    return res.status(400).json({ message: 'Choose a page size from 1 to 50.' });
-  }
-  const pageSize = Number(limit);
-  const filter = { userId: req.user._id, status: 'completed' };
-
-  if (cursor !== undefined) {
-    const [timestamp, id, extra] = typeof cursor === 'string' ? cursor.split('_') : [];
-    const completedAt = new Date(timestamp);
-    if (extra !== undefined || !isObjectIdOrHexString(id) ||
-        !Number.isFinite(completedAt.getTime()) || completedAt.toISOString() !== timestamp) {
-      return res.status(400).json({ message: 'Invalid interview history cursor.' });
-    }
-    filter.$or = [{ completedAt: { $lt: completedAt } }, { completedAt, _id: { $lt: id } }];
-  }
-
+  const paging = pageParams(req.query);
+  if (!paging) return res.status(400).json({ message: 'Invalid interview history pagination parameters.' });
+  const filter = { userId: req.user._id, status: 'completed', ...afterCursor(paging, 'completedAt') };
   const sessions = await InterviewSession.find(filter)
     .sort(newestFirst)
-    .limit(pageSize + 1)
+    .limit(paging.size + 1)
     .select('completedAt settings questions.topic questions.feedback.total questions.retry.submittedAt questions.retry.feedback.total')
     .lean();
-  const page = sessions.slice(0, pageSize);
-  const last = page.at(-1);
+  const page = makePage(sessions, paging.size, 'completedAt');
   res.json({
-    items: page.map(({ _id, completedAt, questions, settings }) => ({
-      id: _id,
-      completedAt,
+    items: page.items.map(({ _id, completedAt, questions, settings }) => ({
+      id: _id, completedAt, settings,
       topics: [...new Set(questions.map(question => question.topic))],
-      settings,
       attemptCount: questions.length + questions.filter(question => question.retry?.submittedAt).length,
       scoredAttempts: questions.filter(question => question.feedback?.total != null).length +
         questions.filter(question => question.retry?.feedback?.total != null).length,
     })),
-    nextCursor: sessions.length > pageSize ? `${last.completedAt.toISOString()}_${last._id}` : null,
+    nextCursor: page.nextCursor,
   });
 });
 
@@ -149,7 +195,6 @@ router.post('/', async (req, res) => {
 
   const userId = req.user._id;
   const activeFilter = { userId, status: 'in-progress' };
-  await InterviewSession.init();
 
   try {
     const result = await InterviewSession.findOneAndUpdate(
@@ -264,57 +309,30 @@ router.post('/:id/questions/:questionKey/feedback', async (req, res) => {
     return res.status(503).json({ message: 'AI feedback is not configured. Your answer is saved.' });
   }
 
-  const attemptPath = isRetry ? `${item.path}.retry` : item.path;
-  const feedbackPath = `${attemptPath}.feedback`;
-  const leasePath = `${attemptPath}.feedbackLease`;
-  const leaseId = randomUUID();
-  const now = new Date();
-  const claim = await InterviewSession.updateOne(
-    {
-      ...item.owner,
-      [feedbackPath]: { $exists: false },
-      $or: [
-        { [leasePath]: { $exists: false } },
-        { [`${leasePath}.expiresAt`]: { $lte: now } },
-      ],
-    },
-    { $set: { [leasePath]: { id: leaseId, expiresAt: new Date(now.getTime() + 60000) } } },
-  );
-
-  if (!claim.modifiedCount) {
+  return withFeedbackLimit(req, res, async () => {
     const current = await completedQuestion(req);
-    const saved = isRetry ? current?.question.retry?.feedback : current?.question.feedback;
-    if (saved) return res.json(presentQuestion(current.question));
-    return res.status(409).json({ message: 'Feedback is already being generated. Try again shortly.' });
-  }
-
-  const claimFilter = { ...item.owner, [`${leasePath}.id`]: leaseId };
-  const otherFeedback = isRetry ? item.question.feedback : item.question.retry?.feedback;
-  let feedback;
-  try {
-    feedback = await evaluateAnswer(item.question, answer.answer, provider, otherFeedback);
-  } catch (error) {
-    await InterviewSession.updateOne(claimFilter, { $unset: { [leasePath]: '' } });
-    console.warn('Interview feedback unavailable:', error.status ?? error.name);
-    if (error.status === 429) {
-      return res.status(503).json({ message: 'The AI provider’s usage limit was reached. Your answer is saved. Try again later.' });
+    if (!current) return res.status(404).json({ message: 'Completed interview question not found.' });
+    const currentAttempt = isRetry ? current.question.retry : current.question;
+    if (currentAttempt.feedback) return res.json(presentQuestion(current.question));
+    const otherFeedback = isRetry ? current.question.feedback : current.question.retry?.feedback;
+    let feedback;
+    try {
+      feedback = await evaluateAnswer(current.question, currentAttempt.answer, provider, otherFeedback);
+    } catch (error) {
+      return sendFeedbackError(req, res, error);
     }
-    return res.status(502).json({ message: 'AI feedback is unavailable. Your answer is saved. Please try again.' });
-  }
 
-  const updated = await InterviewSession.findOneAndUpdate(
-    claimFilter,
-    { $set: { [feedbackPath]: feedback }, $unset: { [leasePath]: '' } },
-    { returnDocument: 'after', runValidators: true },
-  ).lean();
-  if (!updated) return res.status(409).json({ message: 'Feedback generation was interrupted. Please try again.' });
-  res.json(presentQuestion(updated.questions[item.index]));
-});
-
-router.use((error, req, res, next) => {
-  if (res.headersSent) return next(error);
-  console.error('Interview request failed:', error.name);
-  res.status(500).json({ message: 'Could not update the interview. Please try again.' });
+    const feedbackPath = current.path + (isRetry ? '.retry.feedback' : '.feedback');
+    const updated = await InterviewSession.findOneAndUpdate(
+      { ...current.owner, [feedbackPath]: { $exists: false } },
+      { $set: { [feedbackPath]: feedback } },
+      { returnDocument: 'after', runValidators: true },
+    ).lean();
+    if (updated) return res.json(presentQuestion(updated.questions[current.index]));
+    const latest = await completedQuestion(req);
+    if (latest) return res.json(presentQuestion(latest.question));
+    return res.status(409).json({ message: 'Feedback generation was interrupted. Try again.' });
+  });
 });
 
 module.exports = router;

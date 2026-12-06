@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const feedbackSchema = require('./feedbackSchema');
 
 const ReportSchema = new mongoose.Schema({
   userId: {
@@ -8,6 +9,7 @@ const ReportSchema = new mongoose.Schema({
     immutable: true,
   },
   submissionId: { type: String, immutable: true },
+  questionKey: { type: String, maxlength: 80, immutable: true },
   sessionMode: {
     type: String,
     enum: ['technical', 'behavioral', 'system-design'],
@@ -17,11 +19,13 @@ const ReportSchema = new mongoose.Schema({
     type: String,
     required: true,
     trim: true,
+    maxlength: 1000,
   },
   transcript: {
     type: String,
     required: true,
     trim: true,
+    maxlength: 8000,
   },
   scores: {
     confidence: { type: Number, min: 0, max: 10 },
@@ -29,14 +33,15 @@ const ReportSchema = new mongoose.Schema({
     technical:  { type: Number, min: 0, max: 10 },
     overall:    { type: Number, min: 0, max: 10 },
   },
-  feedback:   { type: String },
-  strengths:  { type: String },
-  weaknesses: { type: String },
-  detailedAnalysis: { type: String },
+  rubricFeedback: feedbackSchema,
+  feedback: { type: String, maxlength: 320 },
+  strengths: { type: [{ type: String, maxlength: 320 }], default: undefined },
+  weaknesses: { type: [{ type: String, maxlength: 320 }], default: undefined },
+  detailedAnalysis: { type: String, maxlength: 2000 },
   createdAt:  { type: Date, default: Date.now },
 });
 
-ReportSchema.index({ userId: 1, createdAt: -1 });
+ReportSchema.index({ userId: 1, createdAt: -1, _id: -1 });
 ReportSchema.index(
   { userId: 1, submissionId: 1 },
   { unique: true, partialFilterExpression: { submissionId: { $type: 'string' } } },

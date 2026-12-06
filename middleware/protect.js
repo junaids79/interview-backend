@@ -1,19 +1,15 @@
-const jwt  = require('jsonwebtoken');
 const User = require('../models/User');
+const AuthSession = require('../models/AuthSession');
+const { readSession } = require('../services/authSession');
 
-const protect = async (req, res, next) => {
-  try {
-    const token = req.headers.authorization?.split(' ')[1];
-    if (!token) return res.status(401).json({ message: 'Not authorised' });
+module.exports = async function protect(req, res, next) {
+  const session = readSession(req);
+  if (!session) return res.status(401).json({ message: 'Sign in to continue.' });
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = await User.findById(decoded.id).select('-password');
-    if (!req.user) return res.status(401).json({ message: 'User not found' });
+  const active = await AuthSession.exists({ _id: session.jti, userId: session.sub, expiresAt: { $gt: new Date() } });
+  if (!active) return res.status(401).json({ message: 'Your session expired. Sign in again.' });
 
-    next();
-  } catch {
-    res.status(401).json({ message: 'Invalid or expired token' });
-  }
+  req.user = await User.findById(session.sub).select('name email');
+  if (!req.user) return res.status(401).json({ message: 'Your session expired. Sign in again.' });
+  next();
 };
-
-module.exports = protect;
