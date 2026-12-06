@@ -3,33 +3,21 @@ const { randomUUID } = require('node:crypto');
 const { isObjectIdOrHexString } = require('mongoose');
 const InterviewSession = require('../models/InterviewSession');
 const protect = require('../middleware/protect');
-const { evaluateAnswer, feedbackProvider } = require('../services/interviewFeedback');
+const { evaluateAnswer, evaluateVideoAnswer, feedbackProvider } = require('../services/interviewFeedback');
+const { interviewOptions, maxInterviewLength, selectQuestions, validInterviewSettings } = require('../services/interviewCatalog');
+const { getInterviewProgress } = require('../services/interviewProgress');
 
 const router = express.Router();
 const answerLength = InterviewSession.schema.path('draft').options.maxlength;
-const questions = [
-  {
-    key: 'react-state-effects',
-    topic: 'React',
-    prompt: 'How would you load data from an API in a React component and handle loading, failure, and cleanup?',
-  },
-  {
-    key: 'express-private-api',
-    topic: 'Express',
-    prompt: 'How would you design an Express endpoint that lets a signed-in user read their own interview report?',
-  },
-  {
-    key: 'mongodb-user-history-index',
-    topic: 'MongoDB',
-    prompt: 'Which MongoDB index would you use to list one user’s interview history from newest to oldest, and why?',
-  },
-];
-
-function presentQuestion({ key, topic, prompt, answer, feedback, retry }) {
+const newestFirst = { completedAt: -1, _id: -1 };
+const videoModes = new Set(['technical', 'behavioral', 'system-design']);
+const videoFeedbackRequests = new Set();
+function presentQuestion({ key, topic, prompt, difficulty, answer, feedback, retry }) {
   return {
     key,
     topic,
     prompt,
+    difficulty,
     answer,
     feedback,
     retry: retry && { answer: retry.answer, submittedAt: retry.submittedAt, feedback: retry.feedback },
@@ -38,8 +26,8 @@ function presentQuestion({ key, topic, prompt, answer, feedback, retry }) {
 
 function present(session) {
   if (!session) return null;
-  const { _id, questions, status, currentQuestion, draft, revision, completedAt } = session;
-  return { id: _id, questions: questions.map(presentQuestion), status, currentQuestion, draft, revision, completedAt };
+  const { _id, questions, settings, status, currentQuestion, draft, revision, completedAt } = session;
+  return { id: _id, questions: questions.map(presentQuestion), settings, status, currentQuestion, draft, revision, completedAt };
 }
 
 async function completedQuestion(req) {
@@ -56,16 +44,109 @@ router.use((req, res, next) => {
   next();
 }, protect);
 
+router.get('/options', (_req, res) => res.json(interviewOptions));
+
+router.get('/progress', async (req, res) => {
+  res.json(await getInterviewProgress(req.user._id));
+});
+
+router.post('/video-feedback', async (req, res) => {
+  const body = req.body ?? {};
+  const { question, transcript, mode } = body;
+  if (Object.keys(body).length !== 3 || typeof question !== 'string' || question.length > 1000 ||
+      typeof transcript !== 'string' || !transcript.trim() || transcript.length > answerLength || !videoModes.has(mode)) {
+    return res.status(400).json({ message: 'Send the question, practice mode, and a transcript of up to 8,000 characters.' });
+  }
+
+  const provider = feedbackProvider();
+  if (!provider) return res.status(503).json({ message: 'Answer feedback is unavailable on this server.' });
+
+  const userId = req.user._id.toString();
+  if (videoFeedbackRequests.has(userId)) {
+    return res.status(409).json({ message: 'Answer feedback is already being generated. Try again shortly.' });
+  }
+
+  videoFeedbackRequests.add(userId);
+  try {
+    const feedback = await evaluateVideoAnswer({ question: question.trim(), transcript: transcript.trim(), mode }, provider);
+    res.json({ feedback });
+  } catch (error) {
+    console.warn('Video answer feedback unavailable:', error.status ?? error.name);
+    if (error.status === 429) {
+      return res.status(503).json({ message: 'The AI provider’s usage limit was reached. Try again later.' });
+    }
+    res.status(502).json({ message: 'Could not review this answer. Please try again.' });
+  } finally {
+    videoFeedbackRequests.delete(userId);
+  }
+});
+
 router.get('/', async (req, res) => {
   const userId = req.user._id;
   const [active, latestCompleted] = await Promise.all([
     InterviewSession.findOne({ userId, status: 'in-progress' }).lean(),
-    InterviewSession.findOne({ userId, status: 'completed' }).sort({ completedAt: -1 }).lean(),
+    InterviewSession.findOne({ userId, status: 'completed' }).sort(newestFirst).lean(),
   ]);
   res.json({ active: present(active), latestCompleted: present(latestCompleted), feedbackProvider: feedbackProvider() });
 });
 
+router.get('/history', async (req, res) => {
+  const { cursor, limit = '12' } = req.query;
+  if (typeof limit !== 'string' || !/^(?:[1-9]|[1-4]\d|50)$/.test(limit)) {
+    return res.status(400).json({ message: 'Choose a page size from 1 to 50.' });
+  }
+  const pageSize = Number(limit);
+  const filter = { userId: req.user._id, status: 'completed' };
+
+  if (cursor !== undefined) {
+    const [timestamp, id, extra] = typeof cursor === 'string' ? cursor.split('_') : [];
+    const completedAt = new Date(timestamp);
+    if (extra !== undefined || !isObjectIdOrHexString(id) ||
+        !Number.isFinite(completedAt.getTime()) || completedAt.toISOString() !== timestamp) {
+      return res.status(400).json({ message: 'Invalid interview history cursor.' });
+    }
+    filter.$or = [{ completedAt: { $lt: completedAt } }, { completedAt, _id: { $lt: id } }];
+  }
+
+  const sessions = await InterviewSession.find(filter)
+    .sort(newestFirst)
+    .limit(pageSize + 1)
+    .select('completedAt settings questions.topic questions.feedback.total questions.retry.submittedAt questions.retry.feedback.total')
+    .lean();
+  const page = sessions.slice(0, pageSize);
+  const last = page.at(-1);
+  res.json({
+    items: page.map(({ _id, completedAt, questions, settings }) => ({
+      id: _id,
+      completedAt,
+      topics: [...new Set(questions.map(question => question.topic))],
+      settings,
+      attemptCount: questions.length + questions.filter(question => question.retry?.submittedAt).length,
+      scoredAttempts: questions.filter(question => question.feedback?.total != null).length +
+        questions.filter(question => question.retry?.feedback?.total != null).length,
+    })),
+    nextCursor: sessions.length > pageSize ? `${last.completedAt.toISOString()}_${last._id}` : null,
+  });
+});
+
+router.get('/history/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isObjectIdOrHexString(id)) return res.status(404).json({ message: 'Completed interview not found.' });
+  const session = await InterviewSession.findOne({ _id: id, userId: req.user._id, status: 'completed' }).lean();
+  if (!session) return res.status(404).json({ message: 'Completed interview not found.' });
+  res.json({ session: present(session), feedbackProvider: feedbackProvider() });
+});
+
 router.post('/', async (req, res) => {
+  const body = req.body ?? {};
+  const { topic, difficulty, length } = body;
+  const hasSettings = Object.keys(body).length > 0;
+  const settings = hasSettings ? { topic, difficulty, length } : undefined;
+  if (typeof body !== 'object' || Array.isArray(body) ||
+      (hasSettings && (Object.keys(body).length !== 3 || !validInterviewSettings(settings)))) {
+    return res.status(400).json({ message: 'Choose a valid topic, difficulty and interview length.' });
+  }
+
   const userId = req.user._id;
   const activeFilter = { userId, status: 'in-progress' };
   await InterviewSession.init();
@@ -73,7 +154,7 @@ router.post('/', async (req, res) => {
   try {
     const result = await InterviewSession.findOneAndUpdate(
       activeFilter,
-      { $setOnInsert: { questions } },
+      { $setOnInsert: { questions: selectQuestions(settings), ...(settings && { settings }) } },
       { upsert: true, returnDocument: 'after', includeResultMetadata: true, runValidators: true },
     );
     res.status(result.lastErrorObject.updatedExisting ? 200 : 201).json(present(result.value));
@@ -90,15 +171,24 @@ async function writeAnswer(req, res, submit) {
   if (!isObjectIdOrHexString(id)) return res.status(404).json({ message: 'Interview not found.' });
 
   const { questionIndex, revision, answer } = req.body ?? {};
-  if (!Number.isSafeInteger(questionIndex) || questionIndex < 0 || questionIndex >= questions.length ||
+  if (!Number.isSafeInteger(questionIndex) || questionIndex < 0 || questionIndex >= maxInterviewLength ||
       !Number.isSafeInteger(revision) || revision < 0 ||
       typeof answer !== 'string' || answer.length > answerLength || (submit && !answer.trim())) {
     return res.status(400).json({ message: 'Enter a valid answer for the current question.' });
   }
 
   const owner = { _id: id, userId: req.user._id };
-  const filter = { ...owner, status: 'in-progress', currentQuestion: questionIndex, revision };
-  const completed = questionIndex === questions.length - 1;
+  const filter = {
+    ...owner, status: 'in-progress', currentQuestion: questionIndex, revision,
+    [`questions.${questionIndex}.key`]: { $exists: true },
+  };
+  let completed = false;
+  if (submit) {
+    const session = await InterviewSession.findOne(owner).select('questions.key').lean();
+    if (!session) return res.status(404).json({ message: 'Interview not found.' });
+    if (questionIndex >= session.questions.length) return res.status(400).json({ message: 'This question is not in the interview.' });
+    completed = questionIndex === session.questions.length - 1;
+  }
   const text = submit ? answer.trim() : answer;
   const changes = submit
     ? {
@@ -117,6 +207,7 @@ async function writeAnswer(req, res, submit) {
 
   const current = await InterviewSession.findOne(owner).lean();
   if (!current) return res.status(404).json({ message: 'Interview not found.' });
+  if (questionIndex >= current.questions.length) return res.status(400).json({ message: 'This question is not in the interview.' });
 
   const alreadySaved = submit
     ? current.questions[questionIndex]?.answer === text

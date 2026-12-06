@@ -33,14 +33,29 @@ const retrySchema = new mongoose.Schema({
   feedbackLease: feedbackLeaseSchema,
 }, { _id: false });
 
+const rubricCriterionSchema = new mongoose.Schema({
+  key: { type: String, required: true },
+  label: { type: String, required: true },
+  guide: { type: String, required: true },
+}, { _id: false });
+
 const questionSchema = new mongoose.Schema({
   key: { type: String, required: true },
   topic: { type: String, required: true },
   prompt: { type: String, required: true },
+  difficulty: String,
+  rubricVersion: String,
+  rubric: { type: [rubricCriterionSchema], default: undefined },
   answer: { type: String, maxlength: answerLength },
   feedback: feedbackSchema,
   feedbackLease: feedbackLeaseSchema,
   retry: retrySchema,
+}, { _id: false });
+
+const settingsSchema = new mongoose.Schema({
+  topic: { type: String, required: true },
+  difficulty: { type: String, required: true },
+  length: { type: Number, required: true },
 }, { _id: false });
 
 const interviewSessionSchema = new mongoose.Schema({
@@ -51,6 +66,7 @@ const interviewSessionSchema = new mongoose.Schema({
     immutable: true,
   },
   questions: { type: [questionSchema], required: true },
+  settings: settingsSchema,
   status: {
     type: String,
     enum: ['in-progress', 'completed'],
@@ -66,6 +82,6 @@ interviewSessionSchema.index({ userId: 1 }, {
   unique: true,
   partialFilterExpression: { status: 'in-progress' },
 });
-interviewSessionSchema.index({ userId: 1, status: 1, completedAt: -1 });
+interviewSessionSchema.index({ userId: 1, status: 1, completedAt: -1, _id: -1 });
 
 module.exports = mongoose.model('InterviewSession', interviewSessionSchema);

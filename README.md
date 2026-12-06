@@ -18,3 +18,8 @@ without a provider key.
 Run `npm test` with a local MongoDB server. The report and interview integration test
 creates and removes its own temporary database. Set `REPORT_TEST_MONGO_URI`
 to use a local address other than `mongodb://127.0.0.1:27017`.
+
+The [backend CI workflow](.github/workflows/ci.yml) runs the same suite on pull
+requests and pushes to `main` and `portfolio-release`. It starts MongoDB 8.0 for
+the job and uses mocked provider responses. The suite needs no deployment secrets
+or live AI calls.
