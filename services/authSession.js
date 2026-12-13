@@ -23,8 +23,8 @@ function sessionId(req) {
 async function findSession(req) {
   const id = sessionId(req);
   if (!id) return null;
-  // MongoDB may not have removed an expired document yet.
-  return AuthSession.findOne({ _id: id, expiresAt: { $gt: new Date() } }).lean();
+  // Reject legacy temporary sessions even before MongoDB's TTL cleanup runs.
+  return AuthSession.findOne({ _id: id, isDemo: { $ne: true }, expiresAt: { $gt: new Date() } }).lean();
 }
 
 async function revokeSession(req) {
@@ -32,13 +32,12 @@ async function revokeSession(req) {
   if (id) await AuthSession.deleteOne({ _id: id });
 }
 
-async function setSession(req, res, userId, demoExpiresAt) {
+async function setSession(req, res, userId) {
   await revokeSession(req);
   const token = randomBytes(32).toString('base64url');
-  const now = Date.now();
-  const expiresAt = demoExpiresAt ?? new Date(now + lifetimeSeconds * 1000);
-  await AuthSession.create({ _id: digest(token), userId, expiresAt, isDemo: Boolean(demoExpiresAt) });
-  res.cookie(cookieName, token, { ...cookieOptions(), maxAge: expiresAt.getTime() - now });
+  const maxAge = lifetimeSeconds * 1000;
+  await AuthSession.create({ _id: digest(token), userId, expiresAt: new Date(Date.now() + maxAge) });
+  res.cookie(cookieName, token, { ...cookieOptions(), maxAge });
 }
 
 async function clearSession(req, res) {

@@ -31,15 +31,9 @@ After startup, check [the local health endpoint](http://127.0.0.1:5000/api/healt
 | `TRUST_PROXY_HOPS` | Number of trusted proxy hops in front of Express. The default is 0. Set it only after confirming the proxy chain for your hosting setup so the login limit uses the correct client IP. |
 | `LOG_LEVEL` | Pino log level. Defaults to `info`. |
 
-## Recruiter demo
-
-`POST /api/auth/demo` creates an isolated 30-minute session. No shared credentials or permanent user record are needed. The server assigns a fresh owner ID and [seeds examples](services/demo.js) for reports, interview history and progress. Only the server-side session determines demo access. The endpoint uses its own IP rate limit and rejects attempts to replace a signed-in session.
-
-Drafts, submissions and retries use the same owner checks as personal accounts. All three live feedback routes reject demo requests. Sample rubric results have a `demo` provider label. Logout revokes access immediately. MongoDB TTL indexes remove demo data in the background after the session deadline. Personal records have no demo expiry. See the [integration tests](test/demo.test.js).
-
 ## Sessions and scoring
 
-The [session service](services/authSession.js) creates a random 32-byte token for each login. The browser receives an HttpOnly, SameSite=Lax cookie scoped to `/api`. MongoDB stores its SHA-256 digest as the session ID, alongside the owner, demo flag and expiry. Each authenticated request checks the expiry. Sign-out deletes the session immediately.
+The [session service](services/authSession.js) creates a random 32-byte token for each login. The browser receives an HttpOnly, SameSite=Lax cookie scoped to `/api`. MongoDB stores its SHA-256 digest as the session ID, alongside the owner and expiry. Only personal accounts can use the API for practice and reports. The public feedback example runs entirely in the browser. Each authenticated request checks the expiry. Sign-out deletes the session immediately.
 
 Personal sessions last eight hours. Production cookies require HTTPS. Use a same-origin API proxy for browser requests. When upgrading from JWT, users sign in again to access their existing accounts and reports. The app no longer reads `JWT_SECRET`.
 

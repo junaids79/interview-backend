@@ -4,6 +4,24 @@ const { test } = require('node:test');
 const { setup } = require('./helpers/setup');
 const AuthSession = require('../models/AuthSession');
 
+test('guest sessions cannot be created and old guest cookies cannot access account data', async t => {
+  const { request, register } = await setup(t);
+  const removed = await request('/auth/demo', { method: 'POST' });
+  assert.equal(removed.status, 404);
+  assert.equal(removed.headers.get('set-cookie'), null);
+  assert.equal(await AuthSession.countDocuments(), 0);
+  const { cookie, user } = await register('personal');
+  assert.equal((await request('/auth/me', { cookie })).status, 200);
+  // An old session must be rejected even if its ID points to a real account.
+  await AuthSession.updateOne({ userId: user.id }, { isDemo: true });
+  for (const path of ['/auth/me', '/reports', '/interviews']) {
+    assert.equal((await request(path, { cookie })).status, 401);
+  }
+  assert.equal((await request('/interviews/voice-feedback', { cookie, body: {} })).status, 401);
+  await AuthSession.updateOne({ userId: user.id }, { isDemo: false });
+  assert.equal((await request('/auth/me', { cookie })).data.user.id, user.id);
+});
+
 test('stores only the token digest, rotates sessions on login and enforces expiry before TTL cleanup', async t => {
   const { request } = await setup(t);
   const account = { name: 'Session', email: 'session@example.test', password: 'test-password-123' };
