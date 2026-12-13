@@ -2,6 +2,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "dev:local": "node server.js --local",
+    "test:unit": "node --test test/db.test.js test/http.test.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
@@ -18,6 +20,6 @@
   "engines": {
     "node": "24.x"
   },
-  "name": "ai-interview-pro-api",
+  "name": "ai-interview-analyzer-api",
   "version": "1.1.0"
 }

@@ -74,7 +74,14 @@ router.get('/practice-question', (req, res) => {
   res.json(randomQuestion(mode, exclude));
 });
 
-router.post('/video-feedback', async (req, res) => {
+function requirePersonalAccount(req, res, next) {
+  if (req.user.isDemo) {
+    return res.status(403).json({ message: 'Live AI feedback requires a personal account. Open My Reports for examples.' });
+  }
+  next();
+}
+
+router.post('/video-feedback', requirePersonalAccount, async (req, res) => {
   const body = req.body ?? {};
   const { question, transcript, mode } = body;
   if (Object.keys(body).length !== 3 || typeof question !== 'string' || question.length > 1000 ||
@@ -102,7 +109,7 @@ function sendVoiceReport(res, saved, questionKey, transcript, status = 200) {
   return res.status(status).json({ id: _id, report: { sessionMode, question, transcript, scores, rubricFeedback, strengths, weaknesses } });
 }
 
-router.post('/voice-feedback', async (req, res) => {
+router.post('/voice-feedback', requirePersonalAccount, async (req, res) => {
   const body = req.body ?? {};
   const { questionKey, transcript: rawTranscript, submissionId } = body;
   if (Object.keys(body).length !== 3 || typeof questionKey !== 'string' || questionKey.length > 80 ||
@@ -150,7 +157,7 @@ router.get('/', async (req, res) => {
     InterviewSession.findOne({ userId, status: 'in-progress' }).lean(),
     InterviewSession.findOne({ userId, status: 'completed' }).sort(newestFirst).lean(),
   ]);
-  res.json({ active: present(active), latestCompleted: present(latestCompleted), feedbackProvider: feedbackProvider() });
+  res.json({ active: present(active), latestCompleted: present(latestCompleted), feedbackProvider: req.user.isDemo ? null : feedbackProvider() });
 });
 
 router.get('/history', async (req, res) => {
@@ -180,7 +187,7 @@ router.get('/history/:id', async (req, res) => {
   if (!isObjectIdOrHexString(id)) return res.status(404).json({ message: 'Completed interview not found.' });
   const session = await InterviewSession.findOne({ _id: id, userId: req.user._id, status: 'completed' }).lean();
   if (!session) return res.status(404).json({ message: 'Completed interview not found.' });
-  res.json({ session: present(session), feedbackProvider: feedbackProvider() });
+  res.json({ session: present(session), feedbackProvider: req.user.isDemo ? null : feedbackProvider() });
 });
 
 router.post('/', async (req, res) => {
@@ -199,7 +206,10 @@ router.post('/', async (req, res) => {
   try {
     const result = await InterviewSession.findOneAndUpdate(
       activeFilter,
-      { $setOnInsert: { questions: selectQuestions(settings), ...(settings && { settings }) } },
+      { $setOnInsert: {
+        questions: selectQuestions(settings), ...(settings && { settings }),
+        ...(req.user.isDemo && { demoExpiresAt: req.user.demoExpiresAt }),
+      } },
       { upsert: true, returnDocument: 'after', includeResultMetadata: true, runValidators: true },
     );
     res.status(result.lastErrorObject.updatedExisting ? 200 : 201).json(present(result.value));
@@ -292,7 +302,7 @@ router.post('/:id/questions/:questionKey/retry', async (req, res) => {
   });
 });
 
-router.post('/:id/questions/:questionKey/feedback', async (req, res) => {
+router.post('/:id/questions/:questionKey/feedback', requirePersonalAccount, async (req, res) => {
   const attempt = req.body?.attempt;
   if (attempt !== 'original' && attempt !== 'retry') {
     return res.status(400).json({ message: 'Choose the original answer or the retry.' });

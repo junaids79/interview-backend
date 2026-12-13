@@ -1,0 +1,22 @@
+# For a new service. Keep credentials in the Render dashboard.
+services:
+  - type: web
+    name: interview-backend
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: FRONTEND_ORIGINS
+        value: https://interview-frontend-wine.vercel.app
+      # Verify all ingress paths before trusting forwarded IPs.
+      - key: TRUST_PROXY_HOPS
+        value: "0"

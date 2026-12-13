@@ -10,7 +10,7 @@ const criterionSchema = new mongoose.Schema({
 
 const feedbackSchema = new mongoose.Schema({
   rubricVersion: { type: String, required: true },
-  provider: { type: String, enum: ['anthropic', 'groq'] },
+  provider: { type: String, enum: ['anthropic', 'groq', 'demo'] },
   model: { type: String, required: true },
   scoredAt: { type: Date, required: true },
   criteria: { type: [criterionSchema], required: true },

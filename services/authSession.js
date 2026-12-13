@@ -23,15 +23,18 @@ function readSession(req) {
   return null;
 }
 
-async function setSession(req, res, userId) {
+async function setSession(req, res, userId, demoExpiresAt) {
   const previous = readSession(req);
   if (previous) await AuthSession.deleteOne({ _id: previous.jti, userId: previous.sub });
   const jti = randomUUID();
+  const now = Date.now();
+  const expiresAt = demoExpiresAt ?? new Date(now + lifetimeSeconds * 1000);
+  const expiresIn = Math.floor((expiresAt.getTime() - now) / 1000);
   const token = jwt.sign({}, process.env.JWT_SECRET, {
-    algorithm: 'HS256', subject: userId.toString(), jwtid: jti, expiresIn: lifetimeSeconds,
+    algorithm: 'HS256', subject: userId.toString(), jwtid: jti, expiresIn,
   });
-  await AuthSession.create({ _id: jti, userId, expiresAt: new Date(Date.now() + lifetimeSeconds * 1000) });
-  res.cookie(cookieName, token, { ...cookieOptions(), maxAge: lifetimeSeconds * 1000 });
+  await AuthSession.create({ _id: jti, userId, expiresAt, isDemo: Boolean(demoExpiresAt) });
+  res.cookie(cookieName, token, { ...cookieOptions(), maxAge: expiresIn * 1000 });
 }
 
 async function clearSession(req, res) {

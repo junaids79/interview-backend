@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const feedbackSchema = require('./feedbackSchema');
 
 const ReportSchema = new mongoose.Schema({
+  demoExpiresAt: { type: Date, expires: 0, select: false },
   userId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',

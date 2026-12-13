@@ -34,6 +34,7 @@ const settingsSchema = new mongoose.Schema({
 }, { _id: false });
 
 const interviewSessionSchema = new mongoose.Schema({
+  demoExpiresAt: { type: Date, expires: 0, select: false },
   userId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',

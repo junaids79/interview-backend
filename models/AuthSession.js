@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const schema = new mongoose.Schema({
   _id: String,
   userId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  isDemo: Boolean,
   expiresAt: { type: Date, required: true },
 }, { versionKey: false });
 
