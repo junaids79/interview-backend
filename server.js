@@ -1,36 +1,64 @@
+require('dotenv').config({ quiet: true });
+const mongoose = require('mongoose');
+const { connectDB, connectionHint } = require('./db');
+const { createApp, logger } = require('./app');
 
-require('dotenv').config();
-const express   = require('express');
-const cors      = require('cors');
-const { connection } = require('mongoose');
-const connectDB = require('./db');
-const reports   = require('./routes/reports');
-const auth      = require('./routes/auth');
-const interviews = require('./routes/interviews');
+let localMongo;
+async function disconnectDB() {
+  await localMongo?.stop(mongoose.connection);
+  await mongoose.disconnect();
+}
 
-const app = express();
+async function start() {
+  if (Buffer.byteLength(process.env.JWT_SECRET?.trim() || '') < 32) {
+    throw new Error('JWT_SECRET must contain at least 32 bytes.');
+  }
+  const app = createApp();
+  if (process.argv.includes('--local')) {
+    if (process.env.NODE_ENV === 'production' || process.env.RENDER === 'true') {
+      throw new Error('Local MongoDB is only available in development.');
+    }
+    localMongo = await require('./scripts/localMongo').startLocalMongo();
+    logger.info('Using a separate local MongoDB database. Atlas accounts and reports will not appear here.');
+  }
+  await connectDB(localMongo?.uri);
+  const port = Number(process.env.PORT || 5000);
+  const server = app.listen({ port, host: localMongo?.host });
+  server.once('listening', () => logger.info({ port }, 'Interview API listening'));
+  server.once('error', async error => {
+    logger.error({ errorType: error.name, code: error.code }, 'Could not listen');
+    await disconnectDB();
+    process.exitCode = 1;
+  });
 
-connectDB();
+  let stopping = false;
+  const shutdown = signal => {
+    if (stopping) return;
+    stopping = true;
+    logger.info({ signal }, 'Draining requests');
+    const timeout = setTimeout(() => server.closeAllConnections(), 50_000).unref();
+    server.close(async error => {
+      clearTimeout(timeout);
+      try {
+        await disconnectDB();
+      } catch (disconnectError) {
+        logger.error({ errorType: disconnectError.name }, 'MongoDB disconnect failed');
+        process.exitCode = 1;
+      }
+      if (error) process.exitCode = 1;
+    });
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+}
 
-app.use(cors());
-app.use(express.json());
-
-app.use((req, res, next) => {
-  console.log(` ${req.method} ${req.path}`);
-  next();
+start().catch(async error => {
+  let message = connectionHint(error, localMongo?.uri);
+  if (/^(JWT_SECRET|MONGO_URI|TRUST_PROXY_HOPS|Local MongoDB) /.test(error.message)) message = error.message;
+  if (error.code === 'ENOENT' && error.syscall?.startsWith('spawn')) {
+    message = 'MongoDB executable missing. Install MongoDB Community Server or set MONGOD_PATH to mongod.';
+  }
+  logger.error({ errorType: error.name }, message || 'Interview API failed to start');
+  await disconnectDB();
+  process.exitCode = 1;
 });
-
-app.use('/api/auth',    auth);
-app.use('/api/reports', reports);
-app.use('/api/interviews', interviews);
-
-app.get('/api/health', (_req, res) => {
-  const ready = connection.readyState === 1;
-  res.set('Cache-Control', 'no-store');
-  res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable' });
-});
-
-app.get('/', (req, res) => res.send('AI Interview Pro backend running'));
-
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(` Server running on port ${PORT}`));
