@@ -1,9 +1,8 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const User = require('../models/User');
-const AuthSession = require('../models/AuthSession');
 const protect = require('../middleware/protect');
-const { readSession, setSession, clearSession } = require('../services/authSession');
+const { findSession, setSession, clearSession } = require('../services/authSession');
 const { createDemo } = require('../services/demo');
 const { limitAuth, limitLoginAccount } = require('../services/requestLimits');
 
@@ -29,8 +28,7 @@ router.use((_req, res, next) => {
 });
 
 router.post('/demo', limitAuth('demo'), async (req, res) => {
-  const current = readSession(req);
-  if (current && await AuthSession.exists({ _id: current.jti, userId: current.sub, expiresAt: { $gt: new Date() } })) {
+  if (await findSession(req)) {
     return res.status(409).json({ message: 'You are already signed in. Refresh to open your session.' });
   }
   const user = await createDemo();

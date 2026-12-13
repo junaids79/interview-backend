@@ -5,12 +5,12 @@ Express and MongoDB power resumable interviews, private reports and AI feedback 
 ## Quick start
 
 1. Use Node.js 24 and run `npm ci`. Run `npm run test:unit` to check request handling and database diagnostics without MongoDB, secrets or an AI provider.
-2. For the app, copy [.env.example](.env.example) to `.env` if you do not have one. Generate a random signing secret with the command in the template and store it as `JWT_SECRET`. Use at least 32 bytes.
+2. For the app, copy [.env.example](.env.example) to `.env` if you do not have one.
 3. Set `MONGO_URI` for a running database and use `npm run dev`, or use the local option below. The API listens on port 5000 after MongoDB and the indexes are ready. Use `npm start` on a hosted service.
 
 ## Starting without Atlas
 
-Run `npm run dev:local` to start a separate MongoDB instance and the API on loopback. This mode needs `JWT_SECRET` and MongoDB Community Server. It looks for the Windows 8.0 installation or `mongod` on PATH. Set `MONGOD_PATH` to use a different executable.
+Run `npm run dev:local` to start a separate MongoDB instance and the API on loopback. This mode needs MongoDB Community Server. It looks for the Windows 8.0 installation or `mongod` on PATH. Set `MONGOD_PATH` to use a different executable.
 
 Use a test account. Local MongoDB listens on `127.0.0.1:27018` without authentication and persists data under `.local-mongo/`, which Git ignores. Local accounts and reports are separate from Atlas. Press Ctrl+C to stop both processes. The command leaves `.env` and the Windows service unchanged.
 
@@ -39,7 +39,9 @@ Drafts, submissions and retries use the same owner checks as personal accounts. 
 
 ## Sessions and scoring
 
-Personal accounts use an eight-hour HttpOnly cookie. Production cookies require HTTPS. Sign-out revokes the session in MongoDB. Use a same-origin API proxy for browser requests. Existing accounts and reports remain readable after signing in again.
+The [session service](services/authSession.js) creates a random 32-byte token for each login. The browser receives an HttpOnly, SameSite=Lax cookie scoped to `/api`. MongoDB stores its SHA-256 digest as the session ID, alongside the owner, demo flag and expiry. Each authenticated request checks the expiry. Sign-out deletes the session immediately.
+
+Personal sessions last eight hours. Production cookies require HTTPS. Use a same-origin API proxy for browser requests. When upgrading from JWT, users sign in again to access their existing accounts and reports. The app no longer reads `JWT_SECRET`.
 
 `GET /api/interviews/practice-question` selects a question by mode. Voice Practice posts a question ID, transcript, and submission ID to `/api/interviews/voice-feedback`. The API validates provider evidence, scales the rubric result to a score out of 10, and saves one report per submission. Camera Practice uses `/api/interviews/video-feedback` for transcript-only feedback. All feedback routes share a MongoDB-backed limit of 15 evaluations per account per hour and allow one active evaluation per account. Invalid rubric output gets one retry.
 
@@ -53,7 +55,7 @@ Every response includes a server-generated `X-Request-ID`. If a request fails wi
 
 ## Render deployment
 
-Use [render.yaml](render.yaml) for a new service. It selects the free plan, generates a signing secret and prompts for the database URI during [Blueprint creation](https://render.com/docs/blueprint-spec). Add one provider key in the Render dashboard to enable feedback. For an existing service, compare these settings with the dashboard and preserve the current signing secret to keep sessions valid.
+The existing Render service deploys from `portfolio-release`. After testing a change on `main`, merge it into `portfolio-release` and verify the live service. New services created with [render.yaml](render.yaml) use `main` and the free plan. Enter the database URI during [Blueprint creation](https://render.com/docs/blueprint-spec). Add one provider key in the Render dashboard to enable feedback for personal accounts.
 
 Set the exact frontend origin, update the Vercel API rewrite to target this service, and check `/api/health` through the frontend. With zero trusted hops a reverse proxy can put users in the same IP login bucket. Confirm which proxies overwrite forwarding headers and whether any shorter route reaches the service before changing [Express proxy trust](https://expressjs.com/en/guide/behind-proxies/).
 

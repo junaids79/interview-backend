@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { randomUUID, randomBytes } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const mongoose = require('mongoose');
 const pino = require('pino');
@@ -7,7 +7,7 @@ const { createApp } = require('../../app');
 const { initModels } = require('../../db');
 
 async function setup(t) {
-  const envKeys = ['GROQ_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'JWT_SECRET', 'FRONTEND_ORIGINS'];
+  const envKeys = ['GROQ_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'FRONTEND_ORIGINS'];
   const previous = envKeys.map(key => [key, process.env[key]]);
   for (const key of envKeys) delete process.env[key];
   t.after(() => {
@@ -21,7 +21,6 @@ async function setup(t) {
   const mongo = new URL(mongoUri);
   assert.ok(mongo.protocol === 'mongodb:' && ['127.0.0.1', 'localhost', '[::1]'].includes(mongo.hostname),
     'Integration tests require a loopback MongoDB address.');
-  process.env.JWT_SECRET = randomBytes(32).toString('hex');
   const databaseName = 'interview_test_' + randomUUID().replaceAll('-', '');
   await mongoose.connect(mongoUri, { dbName: databaseName, serverSelectionTimeoutMS: 3000 });
   let server;

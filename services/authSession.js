@@ -1,6 +1,4 @@
-const { randomUUID } = require('node:crypto');
-const jwt = require('jsonwebtoken');
-const { isObjectIdOrHexString } = require('mongoose');
+const { createHash, randomBytes } = require('node:crypto');
 const AuthSession = require('../models/AuthSession');
 
 const cookieName = 'interview_session';
@@ -10,37 +8,42 @@ function cookieOptions() {
   return { httpOnly: true, secure: process.env.NODE_ENV === 'production' || process.env.RENDER === 'true', sameSite: 'lax', path: '/api' };
 }
 
-function readSession(req) {
+// Only the browser holds the bearer token. A database ID cannot be used as a cookie.
+function digest(token) {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function sessionId(req) {
   const token = req.headers.cookie?.split(';').map(part => part.trim())
     .find(part => part.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
-  if (!token) return null;
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
-    if (typeof decoded.jti === 'string' && isObjectIdOrHexString(decoded.sub)) return decoded;
-  } catch {
-    // Missing, invalid, and expired cookies all represent an unauthenticated request.
-  }
-  return null;
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  return digest(token);
+}
+
+async function findSession(req) {
+  const id = sessionId(req);
+  if (!id) return null;
+  // MongoDB may not have removed an expired document yet.
+  return AuthSession.findOne({ _id: id, expiresAt: { $gt: new Date() } }).lean();
+}
+
+async function revokeSession(req) {
+  const id = sessionId(req);
+  if (id) await AuthSession.deleteOne({ _id: id });
 }
 
 async function setSession(req, res, userId, demoExpiresAt) {
-  const previous = readSession(req);
-  if (previous) await AuthSession.deleteOne({ _id: previous.jti, userId: previous.sub });
-  const jti = randomUUID();
+  await revokeSession(req);
+  const token = randomBytes(32).toString('base64url');
   const now = Date.now();
   const expiresAt = demoExpiresAt ?? new Date(now + lifetimeSeconds * 1000);
-  const expiresIn = Math.floor((expiresAt.getTime() - now) / 1000);
-  const token = jwt.sign({}, process.env.JWT_SECRET, {
-    algorithm: 'HS256', subject: userId.toString(), jwtid: jti, expiresIn,
-  });
-  await AuthSession.create({ _id: jti, userId, expiresAt, isDemo: Boolean(demoExpiresAt) });
-  res.cookie(cookieName, token, { ...cookieOptions(), maxAge: expiresIn * 1000 });
+  await AuthSession.create({ _id: digest(token), userId, expiresAt, isDemo: Boolean(demoExpiresAt) });
+  res.cookie(cookieName, token, { ...cookieOptions(), maxAge: expiresAt.getTime() - now });
 }
 
 async function clearSession(req, res) {
-  const session = readSession(req);
-  if (session) await AuthSession.deleteOne({ _id: session.jti, userId: session.sub });
+  await revokeSession(req);
   res.clearCookie(cookieName, cookieOptions());
 }
 
-module.exports = { readSession, setSession, clearSession };
+module.exports = { findSession, setSession, clearSession };

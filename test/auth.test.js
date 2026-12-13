@@ -1,6 +1,33 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { test } = require('node:test');
 const { setup } = require('./helpers/setup');
+const AuthSession = require('../models/AuthSession');
+
+test('stores only the token digest, rotates sessions on login and enforces expiry before TTL cleanup', async t => {
+  const { request } = await setup(t);
+  const account = { name: 'Session', email: 'session@example.test', password: 'test-password-123' };
+  const created = await request('/auth/register', { body: account });
+  assert.equal(created.status, 201);
+  const cookie = created.headers.get('set-cookie').split(';')[0];
+  assert.match(cookie, /^interview_session=[A-Za-z0-9_-]{43}$/);
+  const token = cookie.split('=')[1];
+  const stored = await AuthSession.findOne({ userId: created.data.user.id }).lean();
+  assert.equal(stored._id, createHash('sha256').update(token).digest('hex'));
+  assert.equal(JSON.stringify(stored).includes(token), false);
+  const changed = (token[0] === 'a' ? 'b' : 'a') + token.slice(1);
+  for (const invalid of [stored._id, changed, 'old.signed.cookie']) {
+    assert.equal((await request('/auth/me', { cookie: 'interview_session=' + invalid })).status, 401);
+  }
+  const login = await request('/auth/login', { body: account, cookie });
+  assert.equal(login.status, 200);
+  const replacement = login.headers.get('set-cookie').split(';')[0];
+  assert.notEqual(replacement, cookie);
+  assert.equal((await request('/auth/me', { cookie })).status, 401);
+  assert.equal((await request('/auth/me', { cookie: replacement })).status, 200);
+  await AuthSession.updateOne({ userId: stored.userId }, { expiresAt: new Date(0) });
+  assert.equal((await request('/auth/me', { cookie: replacement })).status, 401);
+});
 
 test('validates auth input, protects browser origins, and revokes cookies', async t => {
   const { request } = await setup(t);

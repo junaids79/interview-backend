@@ -10,9 +10,6 @@ async function disconnectDB() {
 }
 
 async function start() {
-  if (Buffer.byteLength(process.env.JWT_SECRET?.trim() || '') < 32) {
-    throw new Error('JWT_SECRET must contain at least 32 bytes.');
-  }
   const app = createApp();
   if (process.argv.includes('--local')) {
     if (process.env.NODE_ENV === 'production' || process.env.RENDER === 'true') {
@@ -54,7 +51,7 @@ async function start() {
 
 start().catch(async error => {
   let message = connectionHint(error, localMongo?.uri);
-  if (/^(JWT_SECRET|MONGO_URI|TRUST_PROXY_HOPS|Local MongoDB) /.test(error.message)) message = error.message;
+  if (/^(MONGO_URI|TRUST_PROXY_HOPS|Local MongoDB) /.test(error.message)) message = error.message;
   if (error.code === 'ENOENT' && error.syscall?.startsWith('spawn')) {
     message = 'MongoDB executable missing. Install MongoDB Community Server or set MONGOD_PATH to mongod.';
   }
