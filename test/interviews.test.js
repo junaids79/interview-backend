@@ -372,7 +372,7 @@ test('resumable interviews, scoring and progress', async t => {
     const { cookie: emptyToken } = await register('empty-progress');
     assert.equal((await request(path)).status, 401);
     assert.deepEqual((await request(path, { cookie: emptyToken })).data, {
-      completedInterviews: 0, topics: [], retries: { compared: 0, improved: 0, recent: [] },
+      completedInterviews: 0, topics: [], voiceModes: [], retries: { compared: 0, improved: 0, recent: [] },
     });
 
     const { items } = (await request('/interviews/history', { cookie })).data;
@@ -391,14 +391,25 @@ test('resumable interviews, scoring and progress', async t => {
     const progress = await request(path, { cookie });
     assert.equal(progress.status, 200);
     assert.equal(progress.headers.get('cache-control'), 'no-store');
+    const point = (id, score) => ({
+      id, scoredAt: score.scoredAt.toISOString(), total: score.total, maximum: score.maximum,
+    });
+    const newerScore = point(newerId, feedback);
     assert.deepEqual(progress.data, {
       completedInterviews: 2,
-      topics: ['Express', 'MongoDB', 'React'].map(topic => ({ topic, answered: 2 })),
+      topics: [
+        { topic: 'Express', answered: 2, recentScores: [point(olderId, saved.questions[1].feedback), newerScore] },
+        { topic: 'MongoDB', answered: 2, recentScores: [newerScore] },
+        { topic: 'React', answered: 2, recentScores: [newerScore, point(olderId, feedback)] },
+      ],
+      voiceModes: [],
       retries: { compared: 1, improved: 1, recent: [{
         sessionId: olderId, questionKey: key, topic: 'React', original: 6, retry: 12, maximum: 12,
         change: 6, scoredAt: retry.feedback.scoredAt.toISOString(),
       }] },
     });
-    assert.equal((await request(path, { cookie: second.cookie })).data.completedInterviews, 1);
+    const other = (await request(path, { cookie: second.cookie })).data;
+    assert.equal(other.completedInterviews, 1);
+    assert.ok(other.topics.every(group => group.answered === 1 && group.recentScores.length === 0));
   });
 });

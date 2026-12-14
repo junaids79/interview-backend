@@ -1,6 +1,45 @@
 const InterviewSession = require('../models/InterviewSession');
+const Report = require('../models/Report');
 
-async function getInterviewProgress(userId) {
+// Keep the full activity count even when an answer has no score. Null points
+// sort last so unscored answers never displace the latest 20 scored answers.
+function scoreGroups({ group, total, maximum, date }) {
+  return [
+    {
+      $project: {
+        topic: group,
+        questionKey: '$questions.key',
+        point: {
+          $cond: [
+            { $and: [
+              { $eq: [{ $type: date }, 'date'] },
+              { $isNumber: total }, { $isNumber: maximum },
+              { $gt: [maximum, 0] }, { $gte: [total, 0] }, { $lte: [total, maximum] },
+            ] },
+            { id: '$_id', scoredAt: date, total, maximum },
+            null,
+          ],
+        },
+      },
+    },
+    {
+      $group: {
+        _id: '$topic',
+        answered: { $sum: 1 },
+        scores: { $topN: {
+          n: 20, sortBy: { 'point.scoredAt': -1, _id: -1, questionKey: 1 }, output: '$point',
+        } },
+      },
+    },
+    { $sort: { answered: -1, _id: 1 } },
+    { $project: {
+      _id: 0, topic: '$_id', answered: 1,
+      recentScores: { $filter: { input: '$scores', cond: { $ne: ['$$this', null] } } },
+    } },
+  ];
+}
+
+async function getMockProgress(userId) {
   const [result] = await InterviewSession.aggregate([
     { $match: { userId, status: 'completed' } },
     {
@@ -9,6 +48,7 @@ async function getInterviewProgress(userId) {
         'questions.topic': 1,
         'questions.feedback.total': 1,
         'questions.feedback.maximum': 1,
+        'questions.feedback.scoredAt': 1,
         'questions.feedback.rubricVersion': 1,
         'questions.feedback.provider': 1,
         'questions.feedback.model': 1,
@@ -25,9 +65,10 @@ async function getInterviewProgress(userId) {
         interviews: [{ $count: 'completed' }],
         topics: [
           { $unwind: '$questions' },
-          { $group: { _id: '$questions.topic', answered: { $sum: 1 } } },
-          { $sort: { answered: -1, _id: 1 } },
-          { $project: { _id: 0, topic: '$_id', answered: 1 } },
+          ...scoreGroups({
+            group: '$questions.topic', total: '$questions.feedback.total',
+            maximum: '$questions.feedback.maximum', date: '$questions.feedback.scoredAt',
+          }),
         ],
         retries: [
           { $unwind: '$questions' },
@@ -90,6 +131,21 @@ async function getInterviewProgress(userId) {
     topics: result.topics,
     retries: result.retries[0] ?? { compared: 0, improved: 0, recent: [] },
   };
+}
+
+async function getInterviewProgress(userId) {
+  const [mock, voiceModes] = await Promise.all([
+    getMockProgress(userId),
+    Report.aggregate([
+      { $match: { userId } },
+      // Legacy reports count toward practice volume but lack a dated AI rubric.
+      ...scoreGroups({
+        group: '$sessionMode', total: '$scores.overall',
+        maximum: { $literal: 10 }, date: '$rubricFeedback.scoredAt',
+      }),
+    ]),
+  ]);
+  return { ...mock, voiceModes };
 }
 
 module.exports = { getInterviewProgress };

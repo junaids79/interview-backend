@@ -49,6 +49,31 @@ test('voice reports contain only validated AI scores and remain private', async 
   assert.equal((await request('/reports', { cookie })).data.items.length, 1);
   assert.equal((await request('/reports', { cookie: second.cookie })).data.items.length, 0);
   assert.equal((await request('/reports', { cookie, body: { scores: { overall: 10 } } })).status, 404);
+  const progress = await request('/interviews/progress', { cookie });
+  assert.deepEqual(progress.data.voiceModes, [{
+    topic: 'technical', answered: 1,
+    recentScores: [{ id: response.data.id, total: 7.5, maximum: 10, scoredAt: response.data.report.rubricFeedback.scoredAt }],
+  }]);
+  assert.deepEqual((await request('/interviews/progress', { cookie: second.cookie })).data.voiceModes, []);
+});
+
+test('progress caps each mode independently and counts legacy reports without plotting them', async t => {
+  const { register, request } = await setup(t);
+  const { user, cookie } = await register('chart-history');
+  const base = { userId: new Types.ObjectId(user.id), sessionMode: 'technical', scores: { overall: 9 } };
+  const rows = Array.from({ length: 22 }, (_, i) => ({
+    ...base, rubricFeedback: { scoredAt: new Date(Date.UTC(2026, 0, i + 1)) },
+  }));
+  const inserted = await Report.collection.insertMany([
+    ...rows, base, { ...rows[0], sessionMode: 'behavioral', scores: { overall: 0 } },
+  ]);
+  const { data } = await request('/interviews/progress', { cookie });
+  const [technical, behavioral] = data.voiceModes;
+  assert.equal(technical.answered, 23);
+  assert.deepEqual(technical.recentScores.map(point => point.id),
+    rows.slice(2).map((_, i) => inserted.insertedIds[i + 2].toString()).reverse());
+  assert.equal(behavioral.topic, 'behavioral');
+  assert.equal(behavioral.recentScores[0].total, 0);
 });
 
 test('report pagination keeps legacy reports readable and excludes other users', async t => {
